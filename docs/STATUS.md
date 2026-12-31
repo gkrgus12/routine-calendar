@@ -126,7 +126,7 @@
 | 용도 | 호출 |
 |---|---|
 | 계정 이메일 | `GET calendars/primary/events?maxResults=1&fields=summary` (primary 캘린더의 `summary` = 이메일) |
-| 읽을 캘린더 목록 | `GET users/me/calendarList?fields=items(id,summary,summaryOverride,backgroundColor,accessRole,primary)` (목록 스코프 있을 때만, 403 이어도 연결 유지) |
+| 읽을 캘린더 목록 | `GET users/me/calendarList?fields=items(id,summary,summaryOverride,description,backgroundColor,accessRole,primary)` (목록 스코프 있을 때만, 403 이어도 연결 유지) |
 | 이벤트 읽기 | 읽을 캘린더마다 병렬 `GET calendars/{id}/events?timeMin&timeMax&singleEvents=true&orderBy=startTime&maxResults=2500` (+`pageToken` 반복) |
 | 추가 | `POST calendars/primary/events` |
 | 수정 / 삭제 | `PATCH` / `DELETE calendars/{이벤트가 속한 캘린더 id}/events/{id}` |
@@ -199,3 +199,11 @@
 | `t-popover.html` (변형 wide 1400×900 · narrow 600×800) | 팝오버 자리: 주간 블록 오른쪽 / 오른쪽 끝 블록은 왼쪽 / 아래가 부족하면 위로 / 월간 칸 클릭 지점 오른쪽·왼쪽 / `+ 약속` 버튼 왼쪽 / 일간 폭 전체 블록은 지점 기준, 폭 360, 투명 오버레이, Esc·바깥 클릭 닫힘, 720px 이하는 하단 시트 |
 
 - 실제 구글 계정·브라우저 팝업을 거치는 연결은 자동화되어 있지 않다.
+
+## 추가 (2026-12-31, 브랜치 `island-editor`)
+
+- 약속 제목: 태그 단추(예전 일정으로 추천, 바꾸기·빼기·새 태그)와 `가일정` 단추. 저장되는 제목은 `[태그] 제목 (가일정)`
+- 설정 > 약속 > 태그 색: 새 약속의 구글 일정 색(`colorId`). 일정에 정한 색이 있으면 월·주·일에서 캘린더 색보다 먼저 쓴다
+- 루틴 페이지 > `구글 캘린더에 올리기`: 세부 캘린더를 만들고 루틴을 매주 반복 일정으로 넣는다. 다시 누르면 바뀐 것만 고친다. 페이지를 켜고 끄면 구글에서도 보이고 숨겨진다. 호출: `POST calendars`, `PATCH calendars/{id}`, `PATCH users/me/calendarList/{id}`, `events` 의 `GET/POST/PUT/DELETE`. 스코프 `calendar.app.created`(처음 올릴 때만 요청)
+- 다이나믹 아일랜드의 창 안에서는 앱의 토큰과 색을 쓴다(자체 로그인 없음)
+- 실제 구글 계정으로는 아직 확인하지 않았다(스텁으로만): 세부 캘린더 만들기와 표시 전환, `colorId: null` 로 색을 빼는 것

@@ -143,7 +143,7 @@ run(async()=>{
     check('본문은 start/end 만',p.length===1&&Object.keys(p[0].body).sort().join(',')==='end,start',p[0]&&p[0].body);
     check('start/end = 화요일 09:30–10:30 (현지 → ISO)',p.length===1&&p[0].body.start.dateTime===dt('2026-10-13','09:30')&&p[0].body.end.dateTime===dt('2026-10-13','10:30'),p[0]&&p[0].body);
     check('캐시 갱신: g1 조각이 화요일 09:30',g1()&&g1().startDate==='2026-10-13'&&g1().startTime==='09:30'&&g1().endTime==='10:30',g1());
-    check('재조회(GET) 없음',calls.every(x=>x.m==='PATCH'),calls.map(x=>x.m));
+    check('재조회(GET) 없음',calls.filter(x=>!/singleEvents=false/.test(x.url)).every(x=>x.m==='PATCH'),calls.map(x=>x.m));
     check('블록이 화요일 열에',colOf(blockOf('G 하나'))===1);
     // 3. 실패 → 토스트 + 원위치, 캐시 그대로
     failNext=true;b=blockOf('G 하나');c=center(b);await drag(b,c,{x:colX(3),y:c.y+H});

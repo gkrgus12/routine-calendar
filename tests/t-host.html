@@ -1,0 +1,48 @@
+<!-- variants: s=ok s=nologin -->
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>아일랜드 브리지</title>
+<link rel="stylesheet" href="../styles.css"></head>
+<body><div class="app" id="app"></div>
+<script src="lib.js"></script>
+<script>
+// window.chrome.webview 를 흉내 내 앱 안의 창을 검사: 테마·토큰을 앱에서 받고, GIS 는 부르지 않고, 401 이면 새 토큰으로 한 번 더, 쓰고 나면 saved, Esc 로 숨김
+const sent=[],lis=[];let tok='tok1',login=V!=='nologin',openDate=null;
+const push=m=>lis.forEach(f=>f({data:m}));
+const answer={getTheme:()=>({onDark:true,fontFamily:'Segoe UI',vars:{'--surface':'#101820','--text-primary':'#F0F0F0','--accent':'#FFE080','--radius-block':'13px'}}),getWindow:()=>({customFrame:true}),closeWindow:()=>true,saved:()=>true,login:()=>true,
+  getOpenDate:()=>{const d=openDate;openDate=null;return d},getToken:p=>{if(!login)throw new Error('no-login');if(p&&p.rejected)tok='tok2';return {accessToken:tok}}};
+window.chrome=window.chrome||{};
+Object.defineProperty(window.chrome,'webview',{value:{addEventListener:(_,f)=>lis.push(f),postMessage:m=>{sent.push(m);setTimeout(()=>{let r;try{r={id:m.id,ok:true,result:answer[m.name](m.payload)}}catch(e){r={id:m.id,ok:false,error:e.message}}push(r)},0)}}});
+window.GOOGLE_CLIENT_ID='t';const gis=[];window.google={accounts:{oauth2:{initTokenClient(){gis.push(1);return {requestAccessToken(){}}}}}};
+const calls=[];let valid='tok1';
+window.fetch=(url,init)=>{const m=(init&&init.method)||'GET',t=init.headers.Authorization;calls.push({m,url,t});
+  if(t!=='Bearer '+valid)return Promise.resolve({ok:false,status:401,statusText:'x',json:()=>Promise.resolve({})});
+  const j=/calendarList/.test(url)?{items:[{id:'me@example.com',primary:true,accessRole:'owner',summary:'나'}]}:m==='GET'?{summary:'me@example.com',items:[]}:{id:'n'};return Promise.resolve({ok:true,status:200,json:()=>Promise.resolve(j)})};
+const count=n=>sent.filter(m=>m.name===n).length;
+const esc=()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+run(async()=>{
+  await loadApp();await sleep(200);
+  const cs=getComputedStyle(document.documentElement);
+  check('아일랜드의 색과 곡률',getComputedStyle(document.body).backgroundColor==='rgb(16, 24, 32)'&&cs.getPropertyValue('--r-lg').trim()==='13px'&&cs.getPropertyValue('--accent-ink').trim()==='#14181d',getComputedStyle(document.body).backgroundColor);
+  check('제목 표시줄, 화면은 창 안에',!!document.querySelector('.hbar')&&document.documentElement.scrollHeight<=innerHeight,[document.documentElement.scrollHeight,innerHeight]);
+  if(V==='nologin'){
+    check('연결 안 됨: GIS 도 조회도 없음',RC.G.status==='expired'&&!gis.length&&!calls.length,RC.G.status);
+    RC.openSettings('google');await sleep(40);check('안내와 연결 단추',/아직 구글에 연결되지/.test(text('.spane'))&&!!btn('구글 연결'),text('.spane'));
+    btn('구글 연결').click();await sleep(40);check('로그인은 앱에 부탁',count('login')===1);
+    login=true;dispatchEvent(new Event('focus'));await sleep(150);check('돌아오면 저절로 연결',RC.G.status==='on'&&/me@example/.test(text('.spane')),RC.G.status);
+    return;
+  }
+  check('앱의 토큰으로 연결, GIS 안 씀',RC.G.status==='on'&&!gis.length&&calls.every(c=>c.t==='Bearer tok1'),RC.G.status);
+  check('토큰을 저장소에 남기지 않음',!/tok1/.test(JSON.stringify(localStorage)));
+  RC.openSettings('google');await sleep(40);check('연결 해제·로그인 유지·알림 탭 없음',!btn('연결 해제')&&!/로그인 유지/.test(text('.spane'))&&!btn('알림'));
+  esc();await sleep(250);check('설정이 열려 있으면 Esc 는 설정만 닫음',count('closeWindow')===0&&!document.querySelector('.ov'));
+  valid='tok2';calls.length=0;await RC.gapiCall('POST',RC.EV_BASE,{summary:'x'});await sleep(400);
+  check('401 → 새 토큰으로 한 번 더',calls.map(c=>c.t).join()==='Bearer tok1,Bearer tok2'&&RC.G.status==='on',calls.map(c=>c.t));
+  check('거절된 토큰을 알림',sent.some(m=>m.name==='getToken'&&m.payload&&m.payload.rejected==='tok1'));
+  check('쓰고 나면 saved 한 번',count('saved')===1,count('saved'));
+  openDate='2026-10-14';push({event:'shown'});await sleep(100);check('누른 날짜로 열림',RC.view.type==='day'&&RC.view.day==='2026-10-14',RC.view.day);
+  push({event:'themeChanged',payload:{onDark:false,vars:{'--surface':'#F4F4F4','--text-primary':'#111111'}}});await sleep(40);
+  check('테마가 바로 바뀜',document.documentElement.getAttribute('data-theme')==='light'&&getComputedStyle(document.body).backgroundColor==='rgb(244, 244, 244)');
+  esc();await sleep(20);check('Esc 로 창 숨김',count('closeWindow')===1);
+  valid='tok9';answer.getToken=()=>{throw new Error('revoked')};await RC.gapiCall('GET',RC.EV_BASE).catch(()=>{});check('연결이 풀리면 안내',RC.G.status==='expired'&&/풀렸어요/.test(RC.G.note),RC.G.note);
+});
+</script></body></html>

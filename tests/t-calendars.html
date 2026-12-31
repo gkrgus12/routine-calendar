@@ -102,12 +102,14 @@ run(async()=>{
     check('DELETE 는 팀 캘린더 URL',!!del&&del.url.includes('/calendars/'+encodeURIComponent(TEAM)+'/events/t1'),del&&del.url);
     check('삭제 반영',!chip('팀 회의2'));
     // 추가 → primary POST
-    btn('+ 약속').click();await sleep(40);md=document.querySelector('.md:not(.settings)');
+    RC.view.ym=RC.today.slice(0,7);RC.render();await sleep(80);before.p=getsFor(PRIMARY).length; // 새 약속은 오늘 날짜라 오늘이 있는 달에서 본다
+    btn('+ 약속').click();await sleep(80);md=document.querySelector('.md:not(.settings)');
     check('추가 폼 안내: 기본 캘린더',!!md&&/구글 캘린더\(기본\)에 추가/.test(md.innerText));
     const nt=md.querySelector('input[type=text]');nt.value='새 약속';nt.dispatchEvent(new Event('input',{bubbles:true}));btn('추가').click();await sleep(200);
     const post=calls.find(c=>c.m==='POST');
     check('POST 는 primary URL',!!post&&/\/calendars\/primary\/events$/.test(post.url),post&&post.url);
-    check('추가 뒤 primary 재조회 + 표시',getsFor(PRIMARY).length===before.p+1&&!!chip('새 약속'));
+    check('추가 뒤 primary 재조회 + 표시',getsFor(PRIMARY).length===before.p+1&&!!chip('새 약속'),{before:before.p,after:getsFor(PRIMARY).length});
+    RC.view.ym='2026-10';RC.render();await sleep(120);
     // 읽기 전용 캘린더: 보이고 겹침 검사되지만 수정·삭제·드래그 불가
     await openGoogleTab();boxFor('읽기전용').click();await sleep(200);await closeTab();
     check('읽기 전용 캘린더 일정 표시',!!chip('읽기전용 일정'));
