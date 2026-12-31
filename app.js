@@ -45,8 +45,16 @@ function applyHostTheme(){
   const el=document.documentElement;el.setAttribute('data-host',el.getAttribute('data-host')||'1');el.setAttribute('data-theme',hostTheme&&!hostTheme.onDark?'light':'dark');
   if(!hostTheme)return;
   for(const k in hostTheme.vars||{})el.style.setProperty(k,hostTheme.vars[k]);
+  const mt=hostTheme.material||{};el.style.setProperty('--noise',String((mt.noise||0)/100));el.style.setProperty('--edge',String((mt.edgeHighlight||0)/100));el.setAttribute('data-shadow',mt.shadowStyle==='bottom'?'bottom':'full');
+  if(mt.noise){el.style.setProperty('--noise-tile',`url(${noiseTile()})`);el.style.setProperty('--noise-size',128/(devicePixelRatio||1)+'px')}
   const ac=hexToHsl(String((hostTheme.vars||{})['--accent']||''));el.style.setProperty('--accent-ink',ac&&ac[2]>.62?'#14181d':'#FFFFFF'); // 밝은 강조색 위의 글자
   if(hostTheme.fontFamily)el.style.setProperty('--font',`"${String(hostTheme.fontFamily).replace(/["\\]/g,'')}","Segoe UI Variable Text","Malgun Gothic",system-ui,sans-serif`);
+}
+let noiseUrl='';
+function noiseTile(){ // 아일랜드의 노이즈(Material.cpp 의 DrawSurfaceNoise)와 같은 씨앗, 같은 무늬
+  if(noiseUrl)return noiseUrl;const c=document.createElement('canvas');c.width=c.height=128;const g=c.getContext('2d'),im=g.createImageData(128,128);
+  for(let i=0,s=0x9E3779B9;i<im.data.length;i+=4){s=(s^s<<13)>>>0;s=(s^s>>>17)>>>0;s=(s^s<<5)>>>0;im.data[i]=im.data[i+1]=im.data[i+2]=s&1?255:0;im.data[i+3]=s>>>8&255}
+  g.putImageData(im,0,0);return noiseUrl=c.toDataURL();
 }
 function applyTheme(){if(HOST){applyHostTheme();return}const t=S.settings.theme;if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);else document.documentElement.removeAttribute('data-theme')}
 applyTheme();

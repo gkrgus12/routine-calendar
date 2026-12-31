@@ -197,7 +197,7 @@
 
 - **호스트 브리지(`HOST`)**: 다이나믹 아일랜드(Windows 앱)의 WebView2 안에서 열리면 `window.chrome.webview` 가 있고 `HOST` 가 생긴다. 브라우저에서는 `null` 이고 아래 분기는 모두 돌지 않는다
   - 토큰은 `hostToken()` 이 앱에서 access token 만 받는다(메모리에만, 5분마다 다시 물음). GIS 는 부르지 않는다. 401 이면 거절된 토큰을 알려 새로 받고 **한 번만** 다시 한다. 쓰기가 끝나면 `hostSaved()` 가 `saved` 를 보낸다(250ms 로 묶음)
-  - 색은 앱의 토큰(`--surface`, `--raised`, `--text-*`, `--accent`, `--radius-*`, `--inset`)을 `applyHostTheme()` 이 그대로 넣고 `styles.css` 끝의 `:root[data-host]` 가 편집기 토큰으로 옮긴다. 테마 설정·알림 탭·연결 해제는 숨긴다
+  - 색은 앱의 토큰(`--surface`, `--raised`, `--text-*`, `--accent`, `--radius-*`, `--inset`)을 `applyHostTheme()` 이 그대로 넣고 `styles.css` 끝의 `:root[data-host]` 가 편집기 토큰으로 옮긴다. 모양(매트한 블록, 알약 단추, 색 점 일정, 부분 그림자)도 `:root[data-host]` 안에서만 바꾼다. **웹의 모습은 바뀌면 안 되므로 이 구역의 모든 선택자는 `:root[data-host]` 로 시작한다.** 앱의 `material`(노이즈·윤곽·그림자 모양)은 `applyHostTheme()` 이 `--noise`, `--edge`, `data-shadow` 로 넣는다. 테마 설정·알림 탭·연결 해제는 숨긴다
   - Esc 는 열린 폼이 없을 때만 창을 숨긴다. 창은 숨은 채 오래 살아 있으므로 다시 보일 때(`shown`) 날이 바뀌었으면 새로 연다(`today` 가 상수)
 - **제목 서식**: `[태그] 제목 (가일정)`. `parseTitle`/`composeTitle`. 폼에서는 `titleField()` 가 태그와 가일정을 입력칸 **밖에** 보여주고 저장할 때 붙인다. **입력 중에 입력칸의 값을 바꾸지 말 것**(한글 조합이 깨진다). 안 고친 제목은 글자 그대로 저장한다
 - **태그 추천**: `suggestTag()` 가 예전 제목(기본 캘린더 1년, `ensureTitles()`, 연결마다 한 번, 메모리에만)과 비교한다. **이 저장소는 공개다. 실제 태그나 일정 제목을 코드·테스트·문서에 적지 말 것**
