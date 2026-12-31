@@ -19,6 +19,20 @@ const overlap=(a1,a2,b1,b2)=>a1<b2&&b1<a2;
 const labelKey=s=>(s||'').trim().replace(/\s+/g,' ');
 const hashStr=s=>{let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0};
 
+/* ---------- host bridge (다이나믹 아일랜드의 편집기 창) ---------- */
+// 앱의 WebView2 안에서 열리면 window.chrome.webview 가 있다. 그때는 토큰·테마를 앱에서 받고 GIS 로그인은 아예 쓰지 않는다. 브라우저에서는 HOST=null 이고 전과 같다.
+// 규약: 웹→앱 {id,name,payload}, 앱→웹 {id,ok,result|error} 또는 알림 {event,payload}.
+// 부르는 것: getTheme, getWindow, closeWindow, getToken({rejected?}) → {accessToken}, login, saved, getOpenDate. 받는 알림: themeChanged, shown
+const HOST=(()=>{
+  const wv=window.chrome&&window.chrome.webview;if(!wv)return null;
+  const wait=new Map(),subs={};let n=1;
+  wv.addEventListener('message',e=>{const m=e.data;if(!m||typeof m!=='object')return;
+    if(m.event){if(subs[m.event])subs[m.event](m.payload);return}
+    const w=wait.get(m.id);if(!w)return;wait.delete(m.id);m.ok?w.res(m.result):w.rej(new Error(m.error||'알 수 없는 오류'))});
+  return {call:(name,payload)=>new Promise((res,rej)=>{const id=n++;wait.set(id,{res,rej});wv.postMessage({id,name,payload:payload===undefined?null:payload})}),on:(name,fn)=>{subs[name]=fn}};
+})();
+let hostTheme=null; // 앱이 준 {vars, onDark, fontFamily}
+
 let S=load();
 function load(){
   try{const raw=localStorage.getItem(KEY);if(raw){const s=JSON.parse(raw);if(s&&s.pages&&s.events)return s;}}catch(e){}
@@ -26,7 +40,15 @@ function load(){
 }
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
 // 테마: settings.theme = 'system' | 'light' | 'dark' (없으면 system). <html data-theme> 로 CSS 에 전달하고, 첫 렌더 전에 적용
-function applyTheme(){const t=S.settings.theme;if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);else document.documentElement.removeAttribute('data-theme')}
+// 앱 안에서는 이 설정 대신 아일랜드의 색을 쓴다: 토큰(--surface …)을 그대로 넣고, 편집기 토큰으로 옮기는 일은 styles.css 의 :root[data-host] 가 한다
+function applyHostTheme(){
+  const el=document.documentElement;el.setAttribute('data-host',el.getAttribute('data-host')||'1');el.setAttribute('data-theme',hostTheme&&!hostTheme.onDark?'light':'dark');
+  if(!hostTheme)return;
+  for(const k in hostTheme.vars||{})el.style.setProperty(k,hostTheme.vars[k]);
+  const ac=hexToHsl(String((hostTheme.vars||{})['--accent']||''));el.style.setProperty('--accent-ink',ac&&ac[2]>.62?'#14181d':'#FFFFFF'); // 밝은 강조색 위의 글자
+  if(hostTheme.fontFamily)el.style.setProperty('--font',`"${String(hostTheme.fontFamily).replace(/["\\]/g,'')}","Segoe UI Variable Text","Malgun Gothic",system-ui,sans-serif`);
+}
+function applyTheme(){if(HOST){applyHostTheme();return}const t=S.settings.theme;if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);else document.documentElement.removeAttribute('data-theme')}
 applyTheme();
 // 설정 기본값. 저장값에 없는 키는 기본값으로 읽는다(cfg). weekStart: 'mon'|'sun' (표시 순서만 바뀌고 데이터의 day 는 항상 0=월…6=일),
 // dayStart/dayEnd: 주간 뷰·편집 그리드가 보여줄 시간 범위(시). 범위 밖 루틴은 잘려 보일 뿐 데이터는 그대로
@@ -134,20 +156,24 @@ const GOOGLE_SCOPE_LIST='https://www.googleapis.com/auth/calendar.calendarlist.r
 const GOOGLE_SCOPE_FULL='https://www.googleapis.com/auth/calendar'; // 전체 권한은 둘 다 포함
 const GOOGLE_SCOPE_READ='https://www.googleapis.com/auth/calendar.readonly'; // 읽기 전체 권한은 목록을 포함
 const GOOGLE_SCOPES=GOOGLE_SCOPE+' '+GOOGLE_SCOPE_LIST; // 요청 스코프
+// 루틴 페이지를 세부 캘린더로 올릴 때만 필요한 권한(앱이 만든 캘린더만 만들고 고친다). 처음 "올리기" 를 누를 때만 더 요청한다 → 안 쓰는 사람의 동의 화면과 조용한 재연결은 그대로
+const GOOGLE_SCOPE_PAGES='https://www.googleapis.com/auth/calendar.app.created';
 const CAL_API='https://www.googleapis.com/calendar/v3/';
 const calEventsUrl=calId=>CAL_API+'calendars/'+encodeURIComponent(calId||'primary')+'/events';
 const EV_BASE=calEventsUrl('primary'); // 약속 추가·로컬 옮기기는 항상 primary
 const gEventUrl=(id,calId)=>calEventsUrl(calId)+'/'+encodeURIComponent(id); // 수정·삭제는 이벤트가 속한 캘린더로
 // status: off | connecting | on | expired. needConsent: 토큰에 calendar.events 가 없었거나 API 가 scope 부족 403 을 줘서 미연결로 둔 상태 → 다음 수동 연결은 prompt:'consent' 로 동의 화면을 다시 띄운다
 // canList: 토큰에 목록 스코프가 있는지. calendars: calendarList 항목 [{id,name,color,role,primary}] (없으면 null → primary 만 읽음). calCache: 캘린더 id → {ym, events} 캘린더별 캐시
-const G={status:'off',token:null,expiresAt:0,email:'',events:[],anchor:null,loading:null,syncedAt:null,error:'',note:'',needConsent:false,canList:false,calendars:null,calNote:'',calCache:{}};
+const G={status:'off',token:null,expiresAt:0,email:'',events:[],anchor:null,loading:null,syncedAt:null,error:'',note:'',needConsent:false,canList:false,calendars:null,calNote:'',calCache:{},canPages:false,pageCals:{},titles:null,titlesLoading:false};
+// canPages: 토큰에 GOOGLE_SCOPE_PAGES 가 있는지. pageCals: 루틴 페이지 id → 그 페이지로 만든 세부 캘린더 {id,name}. titles: 태그 추천이 배우는 예전 일정 [{title,colorId}] (메모리에만)
 const GLINK_KEY='routine-cal-google-linked'; // "연결한 적 있음" 플래그만 저장 (토큰은 절대 저장하지 않음). 로드 시 조용한 재연결 시도의 근거
 const GHINT_KEY='routine-cal-google-hint';   // 마지막으로 연결한 계정 이메일(토큰 아님). 재연결 때 GIS hint 로 넘겨 계정 선택 화면을 건너뛴다
 const isLinked=()=>{try{return localStorage.getItem(GLINK_KEY)==='1'}catch(e){return false}};
 const getHint=()=>{try{return localStorage.getItem(GHINT_KEY)||''}catch(e){return ''}};
 const GCALS_KEY='routine-cal-google-cals';  // 읽을 캘린더 id 목록(JSON 배열). 계정에 묶인 값이라 백업 데이터 키와 분리. primary 는 항상 읽으므로 넣지 않아도 된다. 해제 시 삭제
 const GCOLORS_KEY='routine-cal-google-calendar-colors'; // 캘린더별 색 {캘린더 id: 약속 팔레트 인덱스 0~5 | null}. null·없음 = 구글 기본색(calendarList backgroundColor). 체크를 해제해도 남고, 연결 해제 때만 삭제
-const setLinked=(on,email)=>{try{if(on){localStorage.setItem(GLINK_KEY,'1');if(email)localStorage.setItem(GHINT_KEY,email)}else{localStorage.removeItem(GLINK_KEY);localStorage.removeItem(GHINT_KEY);localStorage.removeItem(GCALS_KEY);localStorage.removeItem(GCOLORS_KEY)}}catch(e){}};
+const GPAGES_KEY='routine-cal-google-pages'; // 루틴 페이지 id → 마지막으로 올린 내용의 서명. "올린 뒤 바뀐 것이 있어요" 표시용일 뿐이고, 어느 캘린더인지는 캘린더 설명의 표식으로 찾는다. 해제 시 삭제
+const setLinked=(on,email)=>{try{if(on){localStorage.setItem(GLINK_KEY,'1');if(email)localStorage.setItem(GHINT_KEY,email)}else{localStorage.removeItem(GLINK_KEY);localStorage.removeItem(GHINT_KEY);localStorage.removeItem(GCALS_KEY);localStorage.removeItem(GCOLORS_KEY);localStorage.removeItem(GPAGES_KEY)}}catch(e){}};
 const getCalSel=()=>{try{const v=JSON.parse(localStorage.getItem(GCALS_KEY)||'null');return Array.isArray(v)?v.filter(x=>typeof x==='string'):null}catch(e){return null}};
 const setCalSel=ids=>{try{localStorage.setItem(GCALS_KEY,JSON.stringify(ids))}catch(e){}};
 const getCalColors=()=>{try{const v=JSON.parse(localStorage.getItem(GCOLORS_KEY)||'null');return v&&typeof v==='object'&&!Array.isArray(v)?v:{}}catch(e){return {}}};
@@ -163,6 +189,7 @@ function loadGis(){ // GIS 스크립트는 연결을 시도할 때만 로드 (�
   return gisPromise;
 }
 async function googleConnect(opts){
+  if(HOST)return hostConnect(opts);
   // silent: 페이지 로드 시 자동 재연결. prompt:'none' 으로 어떤 UI(계정 선택·동의 팝업)도 띄우지 않고, 실패하면 미연결(expired) + "다시 연결" 버튼만 보여준다.
   // 수동 연결은 prompt:'' (이미 동의한 계정이면 UI 없이, 아니면 동의 화면). 둘 다 마지막 계정 이메일을 hint 로 넘겨 계정 선택 화면을 건너뛴다
   // 스코프 부족으로 미연결이 된 뒤(needConsent)의 수동 연결과 opts.consent(구글 탭 "다시 연결 (권한 허용)": 목록 스코프 추가 동의)는 prompt:'consent' 로 동의 화면을 반드시 다시 띄운다
@@ -178,7 +205,7 @@ async function googleConnect(opts){
     const req=Object.assign({prompt:silent?'none':consent?'consent':''},hint?{hint}:{});
     glog('GIS ready → requestAccessToken',req);
     const tok=await new Promise((res,rej)=>{
-      const tc=google.accounts.oauth2.initTokenClient({client_id:googleClientId(),scope:GOOGLE_SCOPES,
+      const tc=google.accounts.oauth2.initTokenClient({client_id:googleClientId(),scope:GOOGLE_SCOPES+(opts&&opts.pages?' '+GOOGLE_SCOPE_PAGES:''),
         callback:r=>{
           glog('token callback',r&&r.error?{error:r.error,error_description:r.error_description||null,error_subtype:r.error_subtype||null}:{ok:true,scope:r&&r.scope,expires_in:r&&r.expires_in});
           r&&r.access_token?res(r):rej(new Error(r&&r.error?String(r.error):'연결이 취소됐어요'));
@@ -195,7 +222,7 @@ async function googleConnect(opts){
       throw Object.assign(new Error('"Google 캘린더 일정 보기·수정" 권한이 허용되지 않았어요'),{scopeInsufficient:true});
     }
     G.token=tok.access_token;G.expiresAt=Date.now()+(Number(tok.expires_in)||3600)*1000;G.status='on';G.note='';G.needConsent=false;
-    G.canList=hasListScope(tok.scope);G.calCache={};
+    G.canList=hasListScope(tok.scope);G.canPages=hasPagesScope(tok.scope);G.calCache={};G.titles=null;
     G.email=await fetchGoogleEmail();G.anchor=null;G.events=[];setLinked(true,G.email);
     await loadCalendarList(); // 실패해도 연결은 유지(primary 만 읽음)
     glog(silent?'auto-reconnect: ok':'connect: ok',{email:G.email,canList:G.canList,calendars:G.calendars?G.calendars.length:null});
@@ -217,6 +244,29 @@ async function googleConnect(opts){
   }
   notifyGoogle();
 }
+// 앱 안: 로그인 화면 없이 앱의 access token 을 받아 쓴다. 토큰의 갱신도 앱이 한다(refresh token 은 받지 않는다). 받은 토큰은 5분만 믿고 다시 물어본다
+const HOST_TOKEN_MS=5*60*1000;
+const HOST_ERR={'no-client':'아일랜드에 구글 설정 파일(google.json)이 없어요.','no-login':'아일랜드가 아직 구글에 연결되지 않았어요. "구글 연결" 을 누르면 브라우저에서 한 번만 승인하면 돼요.','revoked':'구글 연결이 풀렸어요. "구글 연결" 을 눌러 다시 승인하세요.','network':'구글에 닿지 못했어요. 인터넷 연결을 확인하세요.'};
+const hostErr=e=>HOST_ERR[e&&e.message]||(e&&e.message)||String(e);
+async function hostToken(rejected){const r=await HOST.call('getToken',rejected?{rejected}:{});G.token=r.accessToken;G.expiresAt=Date.now()+HOST_TOKEN_MS}
+async function hostConnect(opts){
+  if(G.status==='connecting')return;
+  const silent=!!(opts&&opts.silent);
+  G.status='connecting';G.error='';if(onGoogleChange)onGoogleChange();
+  try{
+    await hostToken();
+    G.status='on';G.note='';G.needConsent=false;G.canList=true;G.canPages=true;G.calCache={};G.titles=null;
+    G.email=await fetchGoogleEmail();G.anchor=null;G.events=[];
+    await loadCalendarList();
+  }catch(e){
+    G.token=null;G.status='expired';
+    if(!G.needConsent)G.note=hostErr(e);
+    if(!silent)toast(G.note);
+  }
+  notifyGoogle();
+}
+let hostSavedT=null;
+function hostSaved(){if(!HOST)return;clearTimeout(hostSavedT);hostSavedT=setTimeout(()=>HOST.call('saved').catch(()=>{}),250)} // 연달아 쓰면(루틴 올리기) 마지막에 한 번만
 function googleAutoReconnect(){ // 페이지 로드 시: '로그인 유지' 가 켜져 있고 연결 플래그가 있으면 prompt:'none' 으로 조용히 재연결 시도 (UI 없음)
   const why=!googleClientId()?'no client id':!cfg('googleKeepLogin')?'keep-login off':!isLinked()?'not linked before':null;
   if(why){glog('auto-reconnect: skipped',why);return} // 로그인 유지를 끄면 새로고침 시 미연결
@@ -226,15 +276,17 @@ function googleDisconnect(){
   const t=G.token;
   if(t&&window.google&&google.accounts&&google.accounts.oauth2)try{google.accounts.oauth2.revoke(t,()=>{})}catch(e){}
   G.token=null;G.status='off';G.email='';G.events=[];G.anchor=null;G.loading=null;G.syncedAt=null;G.error='';G.note='';G.needConsent=false;
-  G.canList=false;G.calendars=null;G.calNote='';G.calCache={};setLinked(false);
+  G.canList=false;G.canPages=false;G.calendars=null;G.pageCals={};G.titles=null;G.calNote='';G.calCache={};setLinked(false);
   toast('Google 연결을 해제했어요. 로컬 데이터는 그대로예요.');notifyGoogle();
 }
+function hostLost(e){googleExpire();G.note=hostErr(e);notifyGoogle()}
 function googleExpire(){G.token=null;G.status='expired';G.events=[];G.anchor=null;G.loading=null;G.calCache={};G.note='토큰이 만료됐어요. 다시 연결하면 이어서 볼 수 있어요.';notifyGoogle()}
 // 토큰 응답의 scope(공백 구분 목록)에 calendar.events(또는 이를 포함하는 calendar 전체 권한)가 있는지. scope 가 아예 없는 응답은 판단 불가 → 통과시키고 API 403 으로 잡는다
 const scopeList=scope=>String(scope||'').split(/\s+/).filter(Boolean);
 const hasEventsScope=scope=>{const l=scopeList(scope);return !l.length||l.includes(GOOGLE_SCOPE)||l.includes(GOOGLE_SCOPE_FULL)};
 // 목록 스코프(calendarlist.readonly, 또는 이를 포함하는 calendar / calendar.readonly). scope 없는 응답은 일단 시도하고 403 이면 없음으로 본다
 const hasListScope=scope=>{const l=scopeList(scope);return !l.length||l.includes(GOOGLE_SCOPE_LIST)||l.includes(GOOGLE_SCOPE_FULL)||l.includes(GOOGLE_SCOPE_READ)};
+const hasPagesScope=scope=>{const l=scopeList(scope);return !l.length||l.includes(GOOGLE_SCOPE_PAGES)||l.includes(GOOGLE_SCOPE_FULL)};
 // 403 응답이 "토큰 scope 부족" 인지 (Calendar API: message "Request had insufficient authentication scopes.", errors[].reason insufficientPermissions,
 // details[].reason ACCESS_TOKEN_SCOPE_INSUFFICIENT). 캘린더 ACL·할당량 같은 다른 403 과 구분한다
 function isScopeError(j,msg){
@@ -256,9 +308,15 @@ async function fetchGoogleEmail(){
 // opts.optionalScope: 선택 스코프(캘린더 목록)용 호출 — scope 부족 403 이어도 연결은 끊지 않고 에러만 던진다
 async function gapiCall(method,url,body,opts){
   if(!G.token)throw new Error('연결되지 않았어요');
+  if(HOST&&Date.now()>G.expiresAt){try{await hostToken()}catch(e){if(e.message!=='network')hostLost(e);throw new Error(hostErr(e))}}
   if(Date.now()>G.expiresAt){googleExpire();throw new Error('토큰이 만료됐어요. 다시 연결하세요')}
   const r=await fetch(url,{method,headers:{Authorization:'Bearer '+G.token,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+  if(r.status===401&&HOST&&!(opts&&opts.retried)){ // 거절된 토큰을 앱에 알려 새로 받고 한 번만 다시
+    try{await hostToken(G.token)}catch(e){if(e.message!=='network')hostLost(e);throw new Error(hostErr(e))}
+    return gapiCall(method,url,body,{...opts,retried:true});
+  }
   if(r.status===401){googleExpire();throw Object.assign(new Error('401 토큰이 만료됐어요. 다시 연결하세요'),{status:401})}
+  if(r.ok&&method!=='GET')hostSaved();
   if(r.status===204)return null;
   let j=null;try{j=await r.json()}catch(e){}
   if(!r.ok){
@@ -271,11 +329,15 @@ async function gapiCall(method,url,body,opts){
 const gapiFetch=url=>gapiCall('GET',url);
 // 읽을 캘린더 목록 (users/me/calendarList). 목록 스코프가 없거나 실패하면 G.calendars=null → primary 별칭 하나만 읽는다. 연결은 유지
 async function loadCalendarList(){
-  G.calendars=null;G.calNote='';
+  G.calendars=null;G.pageCals={};G.calNote='';
   if(!G.canList){G.calNote='캘린더 목록 권한이 없어 기본 캘린더만 읽어요. 다시 연결해서 "캘린더 목록 보기" 를 허용하면 공유받은 캘린더도 고를 수 있어요.';return}
   try{
-    const j=await gapiCall('GET',CAL_API+'users/me/calendarList?maxResults=250&fields=items(id,summary,summaryOverride,backgroundColor,accessRole,primary)',null,{optionalScope:true});
-    const list=(j&&j.items||[]).map(c=>({id:c.id,name:c.summaryOverride||c.summary||c.id,color:c.backgroundColor||'',role:c.accessRole||'reader',primary:!!c.primary}));
+    const j=await gapiCall('GET',CAL_API+'users/me/calendarList?maxResults=250&fields=items(id,summary,summaryOverride,description,backgroundColor,accessRole,primary)',null,{optionalScope:true});
+    // 이 앱이 루틴 페이지로 만든 캘린더는 읽을 캘린더에서 뺀다: 같은 루틴이 이미 페이지로 그려지므로 두 번 보인다
+    const items=(j&&j.items||[]);G.pageCals={};
+    for(const c of items){const pid=pageIdOf(c.description);if(pid&&c.accessRole==='owner'&&!G.pageCals[pid])G.pageCals[pid]={id:c.id,name:c.summary||''}}
+    const mine=new Set(Object.values(G.pageCals).map(c=>c.id));
+    const list=items.filter(c=>!mine.has(c.id)).map(c=>({id:c.id,name:c.summaryOverride||c.summary||c.id,color:c.backgroundColor||'',role:c.accessRole||'reader',primary:!!c.primary}));
     list.sort((a,b)=>(b.primary?1:0)-(a.primary?1:0)||a.name.localeCompare(b.name));
     if(!list.some(c=>c.primary))list.unshift({id:'primary',name:'기본',color:'',role:'owner',primary:true});
     G.calendars=list;
@@ -374,6 +436,157 @@ async function migrateLocalEvents(){
   invalidateGoogle(primaryId());
   toast(failed?`로컬 약속 ${moved}개를 옮긴 뒤 실패했어요: ${failed}`:`로컬 약속 ${moved}개를 구글 캘린더로 옮겼어요`);
   notifyGoogle();
+}
+
+/* ---------- 루틴 페이지 → 구글 세부 캘린더 ---------- */
+// 페이지 하나 = 세부 캘린더 하나, 루틴 하나 = 매주 반복 일정 하나. 어느 캘린더가 어느 페이지의 것인지는 캘린더 설명의 표식(PAGE_MARK+페이지 id)으로 찾는다
+// → 다른 기기에서 백업을 가져와 다시 올려도 같은 캘린더를 덮어쓴다. 일정에는 extendedProperties.private 의 rcItem(루틴 id)·rcSig(내용 서명)를 적어 바뀐 것만 고친다.
+// 표식이 없는 일정(그 캘린더에 손으로 넣은 것)은 건드리지 않는다
+const PAGE_MARK='routine-calendar-page:';
+const PAGE_MARK_RE=/routine-calendar-page:([\w%.!~*'()-]+)/; // id 는 encodeURIComponent 로 적는다
+const pageIdOf=desc=>{const m=PAGE_MARK_RE.exec(desc||'');if(!m)return '';try{return decodeURIComponent(m[1])}catch(e){return ''}};
+const localTz=()=>Intl.DateTimeFormat().resolvedOptions().timeZone;
+const itemReady=it=>!!(it.start&&it.end);
+const itemSig=(p,it)=>String(hashStr([it.day,it.start,it.end,labelKey(it.label)||p.name,localTz()].join('|')));
+const pageSig=p=>String(hashStr(p.name+'#'+p.color+'#'+p.items.filter(itemReady).map(it=>it.id+':'+itemSig(p,it)).sort().join(',')));
+const getPageSigs=()=>{try{const v=JSON.parse(localStorage.getItem(GPAGES_KEY)||'null');return v&&typeof v==='object'&&!Array.isArray(v)?v:{}}catch(e){return {}}};
+const setPageSig=(id,sig)=>{const m=getPageSigs();if(sig===null)delete m[id];else m[id]=sig;try{localStorage.setItem(GPAGES_KEY,JSON.stringify(m))}catch(e){}};
+// 루틴 → 매주 반복 일정. since(이미 올린 일정의 시작 날짜)가 같은 요일이면 그날부터 이어 지난 기록을 남기고, 아니면 이번 주부터
+function routineBody(p,it,since){
+  let d=since&&isDate(since)?parse(since):null;
+  if(!d||wd(d)!==it.day){d=new Date();d.setHours(0,0,0,0);d.setDate(d.getDate()-wd(d)+it.day)}
+  const at=(day,time)=>{const x=new Date(day);x.setMinutes(toMin(time));return {dateTime:ymd(x)+'T'+pad(x.getHours())+':'+pad(x.getMinutes())+':00',timeZone:localTz()}};
+  const e=new Date(d);if(toMin(it.end)<=toMin(it.start))e.setDate(e.getDate()+1); // 다음 날까지 이어지는 루틴
+  return {summary:labelKey(it.label)||p.name||'루틴',start:at(d,it.start),end:at(e,it.end),recurrence:['RRULE:FREQ=WEEKLY'],reminders:{useDefault:false},extendedProperties:{private:{rcItem:it.id,rcSig:itemSig(p,it)}}};
+}
+const PAGE_OPT={optionalScope:true}; // 이 권한이 없어도 연결 자체는 끊지 않는다
+// 구글 쪽 표시 전환. 아일랜드와 폰은 selected 인 캘린더만 보여준다. 막 만든 캘린더는 목록에 늦게 나타날 수 있어 404 면 잠깐 뒤 다시
+async function patchPageCal(calId,body){
+  for(let i=0;;i++){
+    try{return await gapiCall('PATCH',CAL_API+'users/me/calendarList/'+encodeURIComponent(calId)+'?colorRgbFormat=true',body,PAGE_OPT)}
+    catch(e){if(e.status!==404||i>=3)throw e;await new Promise(r=>setTimeout(r,700))}
+  }
+}
+let pageBusy=null; // 올리는 중인 페이지 id
+async function uploadPage(p){
+  if(pageBusy)return;
+  if(G.status!=='on'){toast('먼저 구글에 연결하세요 (설정 > 구글)');return}
+  if(!G.canPages){await googleConnect({consent:true,pages:true});if(G.status!=='on'||!G.canPages){toast('세부 캘린더를 만드는 권한이 허용되지 않아 올리지 않았어요');return}}
+  pageBusy=p.id;render();
+  let add=0,mod=0,del=0,err=null;const sig=pageSig(p); // 올리는 동안 고친 것은 "바뀐 것" 으로 남는다
+  const items=p.items.filter(itemReady).map(it=>({...it})),name=p.name||'루틴';
+  try{
+    await loadCalendarList(); // 이미 만든 캘린더를 찾는다. 목록을 못 받으면 새로 만들지 않는다(같은 캘린더가 둘 생긴다)
+    if(!G.calendars)throw new Error(G.calNote);
+    let c=G.pageCals[p.id];
+    if(!c){const made=await gapiCall('POST',CAL_API+'calendars',{summary:name,description:'루틴 캘린더가 관리하는 캘린더예요. 아래 줄은 지우지 마세요.\n'+PAGE_MARK+encodeURIComponent(p.id),timeZone:localTz()},PAGE_OPT);c=G.pageCals[p.id]={id:made.id,name}}
+    else if(c.name!==name){await gapiCall('PATCH',CAL_API+'calendars/'+encodeURIComponent(c.id),{summary:name},PAGE_OPT);c.name=name}
+    const have=new Map(),extra=[];let pt='';
+    do{const j=await gapiCall('GET',calEventsUrl(c.id)+'?maxResults=2500&fields=nextPageToken,items(id,status,start,recurringEventId,extendedProperties)'+(pt?'&pageToken='+encodeURIComponent(pt):''),null,PAGE_OPT);
+      for(const ev of j.items||[]){const k=ev.extendedProperties&&ev.extendedProperties.private;if(!k||!k.rcItem||ev.recurringEventId||ev.status==='cancelled')continue;have.has(k.rcItem)?extra.push(ev):have.set(k.rcItem,ev)}
+      pt=j.nextPageToken||''}while(pt);
+    for(const it of items){
+      const old=have.get(it.id);have.delete(it.id);
+      if(!old){await gapiCall('POST',calEventsUrl(c.id),routineBody(p,it),PAGE_OPT);add++}
+      else if(old.extendedProperties.private.rcSig!==itemSig(p,it)){await gapiCall('PUT',gEventUrl(old.id,c.id),routineBody(p,it,((old.start&&old.start.dateTime)||'').slice(0,10)),PAGE_OPT);mod++}
+    }
+    for(const ev of [...have.values(),...extra]){await gapiCall('DELETE',gEventUrl(ev.id,c.id),null,PAGE_OPT);del++}
+    const hex=getComputedStyle(document.documentElement).getPropertyValue('--p'+p.color%PCOL.length).trim();
+    await patchPageCal(c.id,{selected:p.active,...(/^#[0-9a-f]{6}$/i.test(hex)?{backgroundColor:hex,foregroundColor:'#ffffff'}:{})});
+    setPageSig(p.id,sig);
+  }catch(e){err=e&&e.message?e.message:String(e)}
+  pageBusy=null;render();
+  const n=`추가 ${add} · 수정 ${mod} · 삭제 ${del}`;
+  toast(err?`「${name}」 올리기를 끝내지 못했어요 (${n}): ${err} — 다시 누르면 이어서 해요`:`「${name}」 을 구글 캘린더에 올렸어요 (${n})`+(p.active?'':' — 꺼진 페이지라 숨겨 뒀어요'));
+}
+// 페이지를 켜고 끄면 구글 쪽도 같이 보이고 숨긴다. 올린 적 없는 페이지면 할 일이 없다
+async function showPageCal(id,on){
+  const c=G.pageCals[id];if(G.status!=='on'||!c||!G.canPages)return;
+  try{await patchPageCal(c.id,{selected:on})}catch(e){toast('구글 캘린더의 표시를 바꾸지 못했어요: '+(e&&e.message?e.message:String(e)))}
+}
+
+/* ---------- 약속 제목 서식 · 태그 추천 ---------- */
+// 서식: "[태그] 제목 (가일정)". 태그는 맨 앞에 하나, 개인 일정은 태그 없음. 추천은 예전 일정의 제목에서만 배운다(코드에 정해 둔 태그 없음, 어디에도 저장하지 않음)
+const TENTATIVE='(가일정)';
+function parseTitle(t){
+  let s=String(t||'').trim(),tag='',tent=false;
+  const e=/\s*\(가일정\)$/.exec(s);if(e){tent=true;s=s.slice(0,e.index)}
+  const m=/^\[([^\[\]]{1,20})\]\s*/.exec(s);if(m&&m[1].trim()){tag=m[1].trim();s=s.slice(m[0].length)}
+  return {tag,core:s.trim(),tent};
+}
+const composeTitle=t=>[t.tag?`[${t.tag}]`:'',t.core.trim(),t.tent?TENTATIVE:''].filter(Boolean).join(' ');
+const TITLE_MONTHS=12;
+// 지난 1년의 기본 캘린더 제목을 연결마다 한 번. 못 받으면 화면에 있는 일정만으로 추천한다
+async function ensureTitles(){
+  if(G.status!=='on'||G.titles||G.titlesLoading)return;
+  G.titlesLoading=true;
+  try{
+    const from=new Date();from.setMonth(from.getMonth()-TITLE_MONTHS);const out=[];let pt='',n=0;
+    do{const j=await gapiFetch(EV_BASE+'?singleEvents=false&maxResults=2500&timeMin='+encodeURIComponent(from.toISOString())+'&fields='+encodeURIComponent('nextPageToken,items(id,status,summary,colorId)')+(pt?'&pageToken='+encodeURIComponent(pt):''));
+      for(const it of j.items||[])if(it.status!=='cancelled'&&it.summary)out.push({id:it.id,title:it.summary,colorId:it.colorId||''});
+      pt=j.nextPageToken||''}while(pt&&++n<4);
+    G.titles=out;
+  }catch(e){glog('title history failed',e&&e.message)}
+  G.titlesLoading=false;
+}
+function tagDocs(){ // [{tag,core,colorId}] — 예전 제목 + 화면에 있는 기본 캘린더 일정 + 로컬 약속. 반복 일정은 한 번만 센다
+  const m=new Map();
+  for(const t of G.titles||[])m.set(t.id,t);
+  for(const ev of G.events)if(!ev.cal||ev.cal.primary)m.set(ev.raw.recurringEventId||ev.gid,{title:ev.raw.summary||'',colorId:ev.raw.colorId||''});
+  for(const ev of S.events)m.set('l:'+ev.id,{title:ev.title,colorId:''});
+  return [...m.values()].map(t=>({...parseTitle(t.title),colorId:t.colorId})).filter(d=>d.core||d.tag);
+}
+function tagList(docs){const n=new Map();for(const d of docs)if(d.tag)n.set(d.tag,(n.get(d.tag)||0)+1);return [...n].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).map(x=>x[0])} // 많이 쓴 순
+const titleWords=s=>s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(' ').filter(Boolean);
+const wordGrams=ws=>{const g=new Set();for(const w of ws){if(w.length<2)g.add(w);for(let i=0;i+1<w.length;i++)g.add(w.slice(i,i+2))}return g};
+// 두 글자 조각이 겹치는 정도(Dice)로 가장 비슷한 예전 제목 7개가 투표한다. '' = 태그 없음(개인 일정)이 어울림, null = 모르겠음
+function suggestTag(core,docs){
+  const ws=titleWords(core);if(ws.join('').length<2)return null;
+  const q=wordGrams(ws),near=[],vote=new Map();
+  for(const d of docs){const g=wordGrams(titleWords(d.core));if(!g.size)continue;let c=0;for(const x of q)if(g.has(x))c++;const s=2*c/(q.size+g.size);if(s>=.3)near.push([s,d.tag])}
+  near.sort((a,b)=>b[0]-a[0]);
+  for(const [s,t] of near.slice(0,7))vote.set(t,(vote.get(t)||0)+s*s);
+  for(const t of tagList(docs)){const k=titleWords(t).join('');if(k.length>1&&ws.join('').includes(k))vote.set(t,(vote.get(t)||0)+.6)} // 제목에 태그 이름이 들어 있음
+  let best=null,top=0,sum=0;for(const [t,v] of vote){sum+=v;if(v>top){top=v;best=t}}
+  return best!==null&&top>=.12&&top>sum/2?best:null;
+}
+// 구글의 일정 색 11가지 (Calendar API colors.get 의 event 목록). 일정에 colorId 가 있으면 캘린더 색보다 먼저 쓴다
+const GEVCOL={1:'#a4bdfc',2:'#7ae7bf',3:'#dbadff',4:'#ff887c',5:'#fbd75b',6:'#ffb878',7:'#46d6db',8:'#e1e1e1',9:'#5484ed',10:'#51b749',11:'#dc2127'};
+const TAGCOL_KEY='routine-cal-tag-colors'; // 태그 → colorId. 설정 > 약속 에서 고른 것만. 없으면 예전 일정에서 절반 넘게 쓴 색을 따른다
+const getTagColors=()=>{try{const v=JSON.parse(localStorage.getItem(TAGCOL_KEY)||'null');return v&&typeof v==='object'&&!Array.isArray(v)?v:{}}catch(e){return {}}};
+const setTagColor=(tag,id)=>{const m=getTagColors();if(id)m[tag]=id;else delete m[tag];try{localStorage.setItem(TAGCOL_KEY,JSON.stringify(m))}catch(e){}};
+function tagColorId(tag,docs){
+  if(!tag)return '';const own=getTagColors()[tag];if(GEVCOL[own])return own;
+  const mine=docs.filter(d=>d.tag===tag),n={};for(const d of mine)if(GEVCOL[d.colorId])n[d.colorId]=(n[d.colorId]||0)+1;
+  const top=Object.keys(n).sort((a,b)=>n[b]-n[a])[0];return top&&n[top]>mine.length/2?top:'';
+}
+// 약속 폼의 제목 칸: [태그] 입력칸 (가일정) + 태그 단추들. 글자를 넣는 동안 입력칸의 값은 건드리지 않는다(한글 조합이 깨진다). 태그와 가일정은 입력칸 밖에 보이고 저장할 때 붙는다
+function titleField(title,isNew){
+  const st=parseTitle(title),first={...st};let manual=!isNew||!!st.tag; // 직접 고르면 그 뒤로는 추천이 바꾸지 않는다
+  const pre=h('span',{class:'tpre'}),suf=h('span',{class:'tsuf'},[TENTATIVE]);
+  const row=h('div',{class:'tagrow full',role:'group','aria-label':'태그'});
+  const inp=h('input',{type:'text',value:st.core,placeholder:'무슨 약속?',autofocus:'',oninput:()=>{st.core=inp.value;auto()},onchange:settle});
+  function auto(){if(manual)return;const t=suggestTag(st.core,tagDocs())||'';if(t!==st.tag){st.tag=t;draw()}}
+  function settle(){const p=parseTitle(inp.value);if(p.tag){st.tag=p.tag;manual=true}if(p.tent)st.tent=true;st.core=p.core;if(inp.value!==p.core)inp.value=p.core;draw()} // 서식째로 써넣은 제목도 받는다
+  const pick=t=>{manual=true;st.tag=t;draw();inp.focus()};
+  function draw(){
+    pre.textContent=st.tag?`[${st.tag}]`:'';suf.hidden=!st.tent;
+    let tags=tagList(tagDocs()).slice(0,6);if(st.tag&&!tags.includes(st.tag))tags=[st.tag,...tags.slice(0,5)];
+    row.innerHTML='';
+    row.appendChild(h('button',{type:'button',class:st.tag?'':'sel','aria-pressed':String(!st.tag),onclick:()=>pick('')},['태그 없음']));
+    tags.forEach(t=>row.appendChild(h('button',{type:'button',class:t===st.tag?'sel':'','aria-pressed':String(t===st.tag),title:t===st.tag&&!manual?'예전 일정을 보고 고른 태그예요. 누르면 빠져요':'',onclick:()=>pick(t===st.tag?'':t)},[t])));
+    row.appendChild(h('button',{type:'button',class:'add',title:'새 태그',onclick:e=>{
+      const b=e.currentTarget,ni=h('input',{type:'text',maxlength:'20',placeholder:'새 태그','aria-label':'새 태그'});let done=false;
+      const ok=()=>{if(done)return;done=true;const t=ni.value.replace(/[\[\]]/g,'').trim();t?pick(t):draw()};
+      ni.addEventListener('keydown',k=>{if(k.isComposing)return;if(k.key==='Enter'){k.preventDefault();ok()}else if(k.key==='Escape'){k.preventDefault();k.stopPropagation();done=true;draw();inp.focus()}});
+      ni.addEventListener('blur',ok);b.replaceWith(ni);ni.focus();
+    }},['+ 태그']));
+    row.appendChild(h('button',{type:'button',class:'tent'+(st.tent?' sel':''),'aria-pressed':String(st.tent),onclick:()=>{st.tent=!st.tent;draw()}},['가일정']));
+  }
+  draw();
+  return {els:[h('label',{class:'full'},['제목',h('span',{class:'tin'},[pre,inp,suf])]),row],
+    value(){settle();return st.tag===first.tag&&st.core===first.core&&st.tent===first.tent?title:composeTitle(st)}, // 안 고친 제목은 글자 그대로 둔다
+    tag:()=>st.tag,firstTag:first.tag,refresh(){auto();if(!row.querySelector('input'))draw()}};
 }
 
 /* ---------- conflict logic ---------- */
@@ -572,6 +785,7 @@ function refreshPalette(){
 function calColorIdx(c){const v=c?CCOLS[c.id]:undefined;return Number.isInteger(v)&&v>=0&&v<ECOL.length?v:null}
 // 약속 색 {css, hsl}: 구글 이벤트는 그 캘린더의 색(팔레트 지정 → --eN, 아니면 calendarList 의 backgroundColor), 캘린더 색이 없거나(목록 없음) 로컬 약속이면 설정의 약속 색
 function eventColorOf(ev){
+  const own=ev&&ev.google&&ev.raw&&GEVCOL[ev.raw.colorId];if(own)return {css:own,hsl:hexToHsl(own)}; // 일정에 정한 색(태그 색)
   const c=ev&&ev.google&&ev.cal;
   if(c){const i=calColorIdx(c);if(i!==null)return {css:ECOL[i],hsl:EBASE[i]};if(c.color)return {css:c.color,hsl:hexToHsl(c.color)}}
   const ci=cfg('eventColor')%ECOL.length;return {css:ECOL[ci],hsl:EBASE[ci]};
@@ -664,6 +878,7 @@ function togglePage(p){
       toast(`「${p.name}」을 켰어요. 다른 활성 페이지와 겹치는 시간이 ${lines.length}개 있어요 — 둘 다 그대로 둡니다.`,lines);
     }
   } else { p.active=false;save(); }
+  showPageCal(p.id,p.active);
   render();
 }
 function addPage(){
@@ -944,7 +1159,7 @@ function renderPage(main){
     h('h2',null,['루틴 페이지']),
     h('span',{class:'sp'}),
     h('button',{class:p.active?'':'primary',onclick:()=>togglePage(p)},[p.active?'비활성화':'활성화']),
-    h('button',{class:'quiet danger',onclick:()=>{if(confirm(`「${p.name}」 페이지를 삭제할까요?`)){S.pages=S.pages.filter(x=>x!==p);save();view.type='month';render()}}},['삭제'])
+    h('button',{class:'quiet danger',onclick:()=>{if(confirm(`「${p.name}」 페이지를 삭제할까요?`)){S.pages=S.pages.filter(x=>x!==p);save();if(G.pageCals[p.id]){showPageCal(p.id,false);setPageSig(p.id,null);toast('구글의 세부 캘린더는 숨겨 두기만 했어요. 완전히 지우려면 구글 캘린더의 설정에서 삭제하세요.')}view.type='month';render()}}},['삭제'])
   ]);
   main.appendChild(bar);
   const body=h('div',{class:'body'});const ed=h('div',{class:'pedit'});
@@ -959,6 +1174,13 @@ function renderPage(main){
     h('button',{class:'tg'+(p.colorByLabel?' on':''),role:'switch','aria-checked':p.colorByLabel?'true':'false',onclick:()=>{pendingKnob={id:'tg',from:p.colorByLabel};p.colorByLabel=!p.colorByLabel;save();render()}},[h('span',{class:'sw','data-sw':'tg'},[h('i',{class:'knob'})]),'같은 이름끼리 같은 색']),
     h('span',{class:'hint',style:'margin:0'},['켜면 라벨마다 페이지 색의 밝기·채도를 바꿔 배정해요. 이름 없는 블록은 기본색.'])
   ]));
+  if(G.status==='on'){ // 구글의 세부 캘린더로 올리기
+    const linked=!!G.pageCals[p.id],same=linked&&getPageSigs()[p.id]===pageSig(p);
+    ed.appendChild(h('div',{class:'row gup',style:'margin-top:6px'},[
+      h('button',{class:same?'':'primary',...(pageBusy?{disabled:''}:{}),onclick:()=>uploadPage(p)},[pageBusy===p.id?'올리는 중…':linked?'구글 캘린더에 다시 올리기':'구글 캘린더에 올리기']),
+      h('span',{class:'hint',style:'margin:0'},[!linked?'이 페이지 이름의 세부 캘린더를 만들고, 루틴을 매주 반복 일정으로 넣어요.':same?'올린 내용과 같아요. 페이지를 켜고 끄면 구글에서도 보이고 숨겨져요.':'올린 뒤 바뀐 것이 있을 수 있어요. 누르면 바뀐 것만 고쳐요.'])
+    ]));
+  }
   ed.appendChild(h('p',{class:'sub',style:'margin-top:8px'},['빈 칸을 드래그하면 루틴이 생겨요 (30분 단위). 블록을 끌면 이동, 위·아래 가장자리를 끌면 시간 조절. 클릭하면 이름 수정·삭제·요일 복제. 흐린 블록은 다른 활성 페이지의 루틴.']));
   ed.appendChild(renderEditGrid(p));
   ed.appendChild(h('p',{class:'sub'},['목록에서 시간을 정확히 고칠 수 있어요. 끝 시간을 시작보다 이르게 두면 다음 날까지 이어지는 루틴이 돼요.']));
@@ -1327,8 +1549,10 @@ function openEvent(ev,dateKey,preset,anchor){ // preset: 드래그 생성 시 {s
   const endF=tp.field(()=>draft.endTime,v=>{draft.endTime=v;endEdited();refreshCf();afterCf()});
   const endLabel=h('label',null,['끝 시간',endF]);tp.anchor=endLabel; // 피커는 끝 시간 label 뒤(폼 전체 폭)에 펼쳐진다
   if(freshNew)followEnd(); // 새 약속: 기본 길이로 끝을 맞춘다 (자정을 넘으면 종료일 +1)
+  const tf=titleField(draft.title,isNew); // [태그] 제목 (가일정)
+  if(gmode)ensureTitles().then(()=>{if(md.isConnected){tf.refresh();afterCf()}}); // 예전 제목은 처음 한 번만 받아 온다. 오면 추천을 다시
   const form=h('div',{class:'f'},[
-    h('label',{class:'full'},['제목',inp('title','text',{placeholder:'무슨 약속?',autofocus:''})]),
+    ...tf.els,
     h('label',null,['시작일',inp('startDate','date')]),
     h('label',null,['종료일',edI]),
     h('label',null,['시작 시간',startF]),
@@ -1362,11 +1586,17 @@ function openEvent(ev,dateKey,preset,anchor){ // preset: 드래그 생성 시 {s
       h('button',{onclick:close},['취소']),
       h('button',{class:'primary',...(readOnly?{disabled:''}:{}),onclick:async()=>{
         if(!validate())return;
+        draft.title=tf.value();
         if(gmode){
           if(readOnly){toast('읽기 전용 캘린더의 일정이에요');return}
           setBusy(true);
           try{
-            if(isNew)await gapiCall('POST',EV_BASE,toGoogleBody(draft));else await gapiCall('PATCH',gEventUrl(raw.id,calId),toGoogleBody(draft));
+            const body=toGoogleBody(draft);
+            if(isNew||tf.tag()!==tf.firstTag){ // 태그를 새로 달거나 바꿨을 때만 색을 정한다. 손으로 고른 일정 색은 그대로
+              const docs=tagDocs(),c=tagColorId(tf.tag(),docs);
+              if(c)body.colorId=c;else if(!isNew&&raw.colorId&&raw.colorId===tagColorId(tf.firstTag,docs))body.colorId=null;
+            }
+            if(isNew)await gapiCall('POST',EV_BASE,body);else await gapiCall('PATCH',gEventUrl(raw.id,calId),body);
             done(isNew?'구글 캘린더에 추가했어요':'구글 캘린더에 저장했어요');
           }catch(e){fail(e)}
         }else{
@@ -1393,7 +1623,7 @@ function exportBackup(){
   toast(`내보냈어요: ${name}`);
 }
 function openSettings(tab){
-  const TABS=[['general','일반'],['event','약속'],['google','구글'],['backup','백업'],['notify','알림']];
+  const TABS=[['general','일반'],['event','약속'],['google','구글'],['backup','백업'],['notify','알림']].filter(([k])=>!(HOST&&k==='notify')); // 앱 안에서는 아일랜드가 알린다
   let cur=TABS.some(([k])=>k===tab)?tab:'general';
   const ov=h('div',{class:'ov',onclick:(e)=>{if(e.target===ov)close()}});
   const tabs=h('div',{class:'stabs',role:'tablist'});
@@ -1404,8 +1634,8 @@ function openSettings(tab){
   const apply=fn=>{fn();save();render();drawPane()};
   const seg=segControl;
   function generalTab(el){
-    el.appendChild(h('div',{class:'sect'},['테마']));
-    el.appendChild(h('div',{class:'frow'},[seg('테마',[['system','시스템'],['light','라이트'],['dark','다크']],cfg('theme'),k=>apply(()=>{S.settings.theme=k;applyTheme()}))]));
+    if(!HOST)el.appendChild(h('div',{class:'sect'},['테마'])); // 앱 안에서는 아일랜드의 색을 따른다
+    if(!HOST)el.appendChild(h('div',{class:'frow'},[seg('테마',[['system','시스템'],['light','라이트'],['dark','다크']],cfg('theme'),k=>apply(()=>{S.settings.theme=k;applyTheme()}))]));
     el.appendChild(h('div',{class:'sect'},['주 시작 요일']));
     el.appendChild(h('div',{class:'frow'},[seg('주 시작 요일',[['mon','월요일'],['sun','일요일']],cfg('weekStart'),k=>apply(()=>{S.settings.weekStart=k;if(view.weekStart){const mid=new Date(view.weekStart);mid.setDate(mid.getDate()+3);view.weekStart=weekStartOf(mid)}}))]));
     el.appendChild(h('p',{class:'hint'},['월간·주간·편집 그리드가 이 요일부터 시작해요.']));
@@ -1452,6 +1682,16 @@ function openSettings(tab){
     ECOL.forEach((c,i)=>sw.appendChild(h('button',{class:i===cfg('eventColor')?'sel':'',style:'background:'+c,title:'약속 색 '+(i+1),'aria-pressed':i===cfg('eventColor')?'true':'false',onclick:()=>apply(()=>{S.settings.eventColor=i})})));
     el.appendChild(h('div',{class:'frow'},[sw]));
     el.appendChild(h('p',{class:'hint'},['로컬(임시) 약속과 색을 정하지 않은 캘린더의 일정에 적용돼요. 구글 캘린더별 색은 구글 탭에서 고를 수 있어요. 루틴 팔레트와 겹치지 않는 색들이에요.']));
+    // 태그 색: 새 약속에 그 태그를 달면 구글 일정의 색(colorId)이 된다
+    el.appendChild(h('div',{class:'sect'},['태그 색']));
+    const docs=tagDocs(),tags=tagList(docs).slice(0,12),own=getTagColors(),tl=h('div',{class:'callist tags'});
+    if(G.status==='on'&&!G.titles&&!G.titlesLoading)ensureTitles().then(()=>{if(G.titles&&cur==='event'&&el.isConnected)drawPane()});
+    tags.forEach(t=>{const now=tagColorId(t,docs),set=id=>{setTagColor(t,id);drawPane()};
+      const sw=h('div',{class:'swatches cal'},[h('button',{class:'auto'+(own[t]?'':' sel'),style:'background:'+(GEVCOL[now]||'var(--muted)'),title:'자동: 예전 일정에서 쓰던 색','aria-label':t+' 색: 자동','aria-pressed':String(!own[t]),onclick:()=>set('')},['A'])]);
+      Object.keys(GEVCOL).forEach(id=>sw.appendChild(h('button',{class:own[t]===id?'sel':'',style:'background:'+GEVCOL[id],'aria-label':t+' 색 '+id,'aria-pressed':String(own[t]===id),onclick:()=>set(id)})));
+      tl.appendChild(h('div',{class:'crow'},[h('span',{class:'chk'},[t]),sw]))});
+    el.appendChild(tl);
+    el.appendChild(h('p',{class:'hint'},[tags.length?'그 태그로 새로 추가하는 구글 일정에 이 색이 붙어요. 이미 있는 일정의 색은 바꾸지 않아요.':'제목 앞에 [태그] 를 단 일정이 생기면 여기에서 색을 고를 수 있어요.']));
   }
   function backupTab(el){
     const countOf=s=>`페이지 ${s.pages.length}개 (루틴 ${s.pages.reduce((n,p)=>n+p.items.length,0)}개) · 약속 ${s.events.length}개`;
@@ -1510,9 +1750,9 @@ function openSettings(tab){
   }
   function googleTab(el){
     el.appendChild(h('div',{class:'sect'},['Google Calendar']));
-    if(!googleClientId()){el.appendChild(h('p',{class:'hint'},['config.js 에 GOOGLE_CLIENT_ID 를 넣으면 연결할 수 있어요.']));return}
+    if(!HOST&&!googleClientId()){el.appendChild(h('p',{class:'hint'},['config.js 에 GOOGLE_CLIENT_ID 를 넣으면 연결할 수 있어요.']));return}
     // 로그인 유지: 켜져 있으면 로드 시 연결 플래그(토큰 아님)로 조용히 재연결. 끄면 새로고침 시 미연결
-    el.appendChild(h('label',{class:'chk'},[h('input',{type:'checkbox',...(cfg('googleKeepLogin')?{checked:''}:{}),onchange:(e)=>{S.settings.googleKeepLogin=e.target.checked;save();drawPane()}}),'로그인 유지 — 새로고침해도 팝업 없이 자동으로 다시 연결']));
+    if(!HOST)el.appendChild(h('label',{class:'chk'},[h('input',{type:'checkbox',...(cfg('googleKeepLogin')?{checked:''}:{}),onchange:(e)=>{S.settings.googleKeepLogin=e.target.checked;save();drawPane()}}),'로그인 유지 — 새로고침해도 팝업 없이 자동으로 다시 연결']));
     const st=G.status;
     if(st==='on'){
       el.appendChild(h('div',{class:'frow'},[h('span',null,['연결됨: ',h('b',null,[G.email||'(이메일 확인 불가)'])])]));
@@ -1536,19 +1776,23 @@ function openSettings(tab){
         el.appendChild(h('div',{class:'cfbox'},[G.calNote||'캘린더 목록이 없어요.']));
         if(!G.canList)el.appendChild(h('div',{class:'frow'},[h('button',{class:'primary',onclick:()=>googleConnect({consent:true})},['다시 연결 (권한 허용)'])]));
       }
-      el.appendChild(h('div',{class:'frow'},[h('button',{onclick:async()=>{invalidateGoogle();await loadCalendarList();render();drawPane()}},['새로고침']),h('button',{class:'danger',onclick:googleDisconnect},['연결 해제'])]));
+      el.appendChild(h('div',{class:'frow'},[h('button',{onclick:async()=>{invalidateGoogle();await loadCalendarList();render();drawPane()}},['새로고침']),HOST?null:h('button',{class:'danger',onclick:googleDisconnect},['연결 해제'])]));
       if(S.events.length){
         el.appendChild(h('div',{class:'sect'},['임시(로컬) 약속']));
         el.appendChild(h('p',{class:'hint'},[`미연결 상태에서 만든 로컬 약속 ${S.events.length}개가 남아 있어요. 구글 캘린더로 옮기면 로컬에서는 지워져요.`]));
         el.appendChild(h('div',{class:'frow'},[h('button',{class:'primary',onclick:migrateLocalEvents},[`로컬 약속 ${S.events.length}개 구글로 옮기기`])]));
       }
     }else if(st==='connecting'){
-      el.appendChild(h('p',{class:'hint'},['연결 중… 팝업에서 계정을 선택하세요.']));
+      el.appendChild(h('p',{class:'hint'},[HOST?'연결 중…':'연결 중… 팝업에서 계정을 선택하세요.']));
+    }else if(HOST){ // 로그인은 앱이 브라우저에서 한다. 끝나고 이 창으로 돌아오면(focus) 저절로 이어진다
+      el.appendChild(h('div',{class:'cfbox'},[G.note||'구글에 연결되지 않았어요.']));
+      el.appendChild(h('div',{class:'frow'},[h('button',{class:'primary',onclick:()=>{HOST.call('login').then(()=>toast('브라우저에서 승인한 뒤 이 창으로 돌아오세요')).catch(e=>toast(hostErr(e)))}},['구글 연결']),h('button',{onclick:()=>googleConnect()},['다시 시도'])]));
     }else{
       if(st==='expired')el.appendChild(h('div',{class:'cfbox'},[G.note||'토큰이 만료됐어요. 다시 연결하면 이어서 볼 수 있어요.']));
       el.appendChild(h('div',{class:'frow'},[h('button',{class:'primary',onclick:()=>googleConnect()},[st!=='expired'?'Google 연결':G.needConsent?'다시 연결 (권한 허용)':'다시 연결'])]));
       if(G.error)el.appendChild(h('p',{class:'hint danger'},[G.error]));
     }
+    if(HOST){el.appendChild(h('p',{class:'hint'},['아일랜드의 구글 연결을 같이 써요. 연결을 바꾸려면 트레이 메뉴의 "구글 다시 연결" 을 누르세요.']));return}
     el.appendChild(h('p',{class:'hint'},['연결하면 약속 추가는 기본 캘린더에, 수정·삭제는 그 일정이 속한 캘린더에 바로 반영되고, 체크한 캘린더들의 표시 중인 달 ±1개월 범위를 읽어 월간·주간·일간에 보여줘요. 반복 일정은 이 일정만 편집돼요. 토큰은 메모리에만 두고 저장하지 않아요. 연결한 적이 있으면 새로고침할 때 화면 없이 조용히 다시 연결을 시도하고, 실패하면 미연결 상태로 두고 "다시 연결" 만 보여줘요.']));
     el.appendChild(h('p',{class:'hint'},['Chrome 이 서드파티 쿠키를 차단하면 조용한 재연결이 실패해요. 주소창 오른쪽의 쿠키(눈 모양) 아이콘 → 서드파티 쿠키 허용, 또는 chrome://settings/content/siteData 에서 이 사이트를 "쿠키 허용" 에 추가하세요. 팝업 차단도 같은 곳(chrome://settings/content/popups)에서 허용하면 돼요.']));
   }
@@ -1582,8 +1826,34 @@ function toast(msg,lines){
   toastT=setTimeout(()=>{toastEl&&toastEl.remove();toastEl=null},lines&&lines.length?9000:3000);
 }
 
+/* ---------- 앱 안의 창: 얇은 제목 표시줄, Esc 로 숨기기, 다시 열릴 때 ---------- */
+async function hostOpened(){ // 창이 보일 때마다. 날짜를 눌러 열었으면 그날로
+  if(document.querySelector('.ov'))return; // 쓰던 폼은 그대로
+  if(ymd(new Date())!==today){location.reload();return} // 숨은 채 날이 바뀌었다. today 를 다시 정하려고 새로 연다
+  const d=await HOST.call('getOpenDate').catch(()=>null);
+  if(isDate(d)){view.type='day';view.day=d}
+  if(G.status==='on')invalidateGoogle();else if(G.status!=='connecting')hostConnect({silent:true}); // 폰에서 바꾼 것도 보이게 다시 읽는다
+  render();
+}
+async function hostBoot(){
+  const setTheme=t=>{hostTheme=t;applyTheme();render()};
+  HOST.on('themeChanged',setTheme);HOST.on('shown',hostOpened);
+  addEventListener('focus',()=>{if(G.status==='off'||G.status==='expired')hostConnect({silent:true})});
+  document.addEventListener('keydown',e=>{ // 열린 폼·피커·이름 편집기가 먼저 닫힌다. 그런 것이 없을 때만 창을 숨긴다
+    if(e.key!=='Escape'||e.isComposing||document.querySelector('.ov')||/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement&&document.activeElement.tagName||''))return;
+    HOST.call('closeWindow').catch(()=>{});
+  },true);
+  const w=await HOST.call('getWindow').catch(()=>null);
+  if(!w||w.customFrame!==false){
+    document.body.prepend(h('div',{class:'hbar'},[h('span',null,['루틴 캘린더']),h('button',{type:'button',title:'닫기 (Esc)','aria-label':'닫기',onclick:()=>HOST.call('closeWindow').catch(()=>{})},['✕'])]));
+    document.documentElement.setAttribute('data-host','bar');
+  }
+  try{setTheme(await HOST.call('getTheme'))}catch(e){}
+  hostOpened();
+}
+
 render();
-googleAutoReconnect(); // 이전 연결 기록이 있으면 조용히 재연결
+if(HOST)hostBoot();else googleAutoReconnect(); // 이전 연결 기록이 있으면 조용히 재연결
 // OS 테마가 바뀌면 다시 그려서 라벨 변형색 등이 새 팔레트를 따르게
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if(!S.settings.theme||S.settings.theme==='system')render()});
 setInterval(()=>{ // 현재 시각 선·pill 위치 갱신 (재렌더 없이) + 알림 검사

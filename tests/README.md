@@ -15,6 +15,9 @@
 | `t-timepick.html` | 약속 폼 시간 휠 피커와 길이 유지(시작 바꾸면 끝이 따라옴, 자정 넘김 종료일 +1) |
 | `t-notify.html` | 브라우저 알림 (변형 `s=grant`·`deny`·`none`; Notification 스텁 + 가짜 시계) |
 | `t-settings-height.html` | 설정 모달 고정 높이 (변형 `s=wide`·`narrow`·`short`) |
+| `t-title.html` | 제목 서식 나누기·합치기, 태그 추천, 약속 폼의 태그·가일정 단추, 태그 색(colorId), 저장소에 제목이 남지 않음 |
+| `t-pagesync.html` | 루틴 페이지 → 세부 캘린더 (변형 `s=ok` 만들기·바뀐 것만·표시 전환·실패 뒤 이어 하기, `s=noscope` 권한 거절) |
+| `t-host.html` | 아일랜드 브리지 (변형 `s=ok` 토큰·테마·401 재시도·saved·Esc·날짜로 열기, `s=nologin` 앱이 로그인 전) |
 | `t-popover.html` | 팝오버 배치 (변형 `s=wide` 1400×900, `s=narrow` 600×800 = 하단 시트) |
 
 새 하네스는 `t-<이름>.html` 로 만들고 `<script src="lib.js">` 다음에 `run(async()=>{ seed(...); await loadApp(); check('이름', 조건, 부가정보) })`. 변형이 필요하면 파일 첫 줄에 `<!-- variants: s=A s=B@600x800 -->`.

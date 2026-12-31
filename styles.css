@@ -430,3 +430,37 @@ button[disabled]:active{transform:none}
 /* 약속 폼 메모(여러 줄) */
 .md .f textarea{width:100%;border:1px solid transparent;background:var(--field);border-radius:10px;padding:7px 10px;font:inherit;font-size:13px;line-height:1.4;resize:vertical;min-height:64px;color:var(--ink)}
 .md .f textarea:focus{outline:2px solid var(--accent);outline-offset:1px}
+
+/* 약속 폼 제목: [태그] 입력칸 (가일정) + 태그 단추 */
+.md .f .tin{display:flex;align-items:center;gap:6px;background:var(--field);border-radius:10px;padding:0 10px}
+.md .f .tin:focus-within{outline:2px solid var(--accent);outline-offset:1px}
+.md .f .tin input{flex:1;min-width:0;background:transparent;border:0;outline:0;padding-left:0;padding-right:0}
+.tin .tpre,.tin .tsuf{flex:none;font-size:13px;font-weight:600;color:var(--accent);white-space:nowrap}
+.tin .tpre:empty,.tin .tsuf[hidden]{display:none}
+.md .f .tagrow{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:5px;margin-top:-4px}
+.tagrow button{padding:3px 9px;font-size:12px;border-radius:999px;color:var(--muted)}
+.tagrow button.sel{background:var(--accent-tint);color:var(--accent);font-weight:600}
+.tagrow button.add{background:transparent}
+.tagrow button.tent{margin-left:auto}
+.md .f .tagrow input{width:90px;padding:3px 9px;font-size:12px;border-radius:999px}
+
+/* ---------- 다이나믹 아일랜드 안의 창 (data-host) ----------
+   앱이 준 토큰(--surface, --raised, --hairline, --text-*, --accent, --radius-*, --inset)을 편집기의 토큰으로 옮긴다. 격자의 칸은 불투명이어야 해서 바탕색에 글자색을 섞는다 */
+:root[data-host]{
+  --bg0:var(--surface,#1C1C20); --bg1:var(--bg0); --bg2:var(--bg0); --bg:var(--bg0);
+  --blob1:transparent; --blob2:transparent; --blob3:transparent;
+  --ink:var(--text-primary,#fff); --muted:var(--text-secondary,#A9A9AE);
+  --panel:color-mix(in srgb,var(--ink) 6%,var(--bg0)); --panel-hover:color-mix(in srgb,var(--ink) 11%,var(--bg0)); --panel-dim:color-mix(in srgb,var(--ink) 2.5%,var(--bg0));
+  --grid-line:color-mix(in srgb,var(--ink) 13%,var(--bg0)); --line:var(--hairline,rgba(255,255,255,.1)); --today:color-mix(in srgb,var(--accent) 22%,var(--bg0));
+  --glass:var(--panel); --glass-strong:var(--panel); --glass-line:var(--line); --glass-shadow:none; --blur:none;
+  --field:var(--raised,rgba(255,255,255,.085)); --field-hover:var(--raised-strong,rgba(255,255,255,.15)); --hover:var(--raised,rgba(255,255,255,.085));
+  --accent-tint:var(--accent-soft,rgba(10,132,255,.18)); --seg-sel:color-mix(in srgb,var(--ink) 20%,var(--bg0));
+  --r-lg:var(--radius-block,14px); --r-xl:var(--radius-block,14px);
+}
+:root[data-host] .app{padding:var(--inset,12px);gap:var(--inset,12px)}
+:root[data-host="bar"] body{display:flex;flex-direction:column}
+:root[data-host="bar"] .app{flex:1;height:auto;padding-top:0}
+.hbar{flex:none;height:36px;display:flex;align-items:center;padding:0 6px 0 var(--inset,12px);font-size:12.5px;font-weight:600;color:var(--muted);app-region:drag;-webkit-app-region:drag;user-select:none}
+.hbar span{flex:1}
+.hbar button{app-region:no-drag;-webkit-app-region:no-drag;width:34px;height:26px;padding:0;border-radius:8px;background:transparent;color:var(--muted);font-size:12px}
+.hbar button:hover{background:#C42B1C;color:#fff}

@@ -1,0 +1,58 @@
+<!-- variants: s=ok s=noscope -->
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>루틴 페이지 올리기</title>
+<link rel="stylesheet" href="../styles.css"></head>
+<body><div class="app" id="app"></div>
+<script src="lib.js"></script>
+<script>
+// 루틴 페이지 → 세부 캘린더: 만들기, 바뀐 것만 고치기, 표시 전환, 손으로 넣은 일정 보존, 중간 실패 뒤 이어 하기. noscope: 권한은 처음 올릴 때만 더 묻고, 거절하면 만들지 않음
+const S='https://www.googleapis.com/auth/calendar.',EV=S+'events',LS=S+'calendarlist.readonly',PG=S+'app.created';
+const asked=[];const grants=V==='noscope'?[EV+' '+LS,EV+' '+LS]:[EV+' '+LS,EV+' '+LS+' '+PG];
+window.GOOGLE_CLIENT_ID='t';
+window.google={accounts:{oauth2:{initTokenClient:cfg=>({requestAccessToken(r){asked.push({scope:cfg.scope,prompt:r.prompt});const scope=grants.shift();setTimeout(()=>cfg.callback({access_token:'t',expires_in:3599,scope}),0)}}),revoke(){}}}};
+const cals=[{id:'me@example.com',summary:'나',primary:true,accessRole:'owner'}],evs={},calls=[];let failPost=-1,n=0;
+window.fetch=(url,init)=>{const m=(init&&init.method)||'GET',b=init&&init.body?JSON.parse(init.body):null,u=new URL(url),p=decodeURIComponent(u.pathname).replace('/calendar/v3/','');calls.push({m,p,b});
+  const ok=(x,st)=>Promise.resolve({ok:true,status:st||200,json:()=>Promise.resolve(x)}),bad=(st,msg)=>Promise.resolve({ok:false,status:st,statusText:'e',json:()=>Promise.resolve({error:{message:msg}})});
+  if(p==='users/me/calendarList')return ok({items:cals});
+  let k=/^users\/me\/calendarList\/(.+)$/.exec(p);if(k){Object.assign(cals.find(c=>c.id===k[1]),b);return ok({})}
+  if(p==='calendars'&&m==='POST'){const c={id:'c'+(++n)+'@group',accessRole:'owner',selected:false,...b};cals.push(c);evs[c.id]=[];return ok(c)}
+  k=/^calendars\/([^/]+)$/.exec(p);if(k){Object.assign(cals.find(c=>c.id===k[1]),b);return ok({})}
+  k=/^calendars\/([^/]+)\/events(?:\/(.+))?$/.exec(p);const list=evs[k[1]]||(evs[k[1]]=[]);
+  if(m==='GET')return u.searchParams.get('fields')==='summary'?ok({summary:'me@example.com'}):ok({items:list});
+  if(m==='POST'){if(failPost===0){failPost=-1;return bad(500,'boom')}if(failPost>0)failPost--;const e={id:'e'+(++n),status:'confirmed',...b};list.push(e);return ok(e)}
+  const i=list.findIndex(e=>e.id===k[2]);if(i<0)return bad(404,'no');
+  if(m==='PUT'){list[i]={id:k[2],status:'confirmed',...b};return ok(list[i])}
+  list.splice(i,1);return ok(null,204);};
+seed({pages:[{id:'pg/1',name:'시간표',color:0,active:true,colorByLabel:false,items:[{id:'a',day:0,start:'09:00',end:'10:30',label:'수학'},{id:'b',day:4,start:'23:00',end:'01:00',label:''},{id:'c',day:2,start:'',end:'',label:'시간 없음'}]}],events:[],settings:{defaultStart:'10:00',defaultDur:60}});
+run(async()=>{
+  await loadApp();await RC.googleConnect();await sleep(80);
+  RC.view.type='page';RC.view.pageId='pg/1';RC.render();
+  const page=RC.S.pages[0],writes=()=>calls.filter(c=>c.m!=='GET'),up=async()=>{calls.length=0;btn('구글 캘린더에 올리기')?btn('구글 캘린더에 올리기').click():btn('구글 캘린더에 다시 올리기').click();await sleep(400)};
+  check('처음 연결 때는 이 권한을 묻지 않음',!asked[0].scope.includes('app.created'),asked[0]);
+  await up();
+  check('올릴 때 권한을 더 묻는다',asked.length===2&&asked[1].scope.includes('app.created')&&asked[1].prompt==='consent',asked[1]);
+  if(V==='noscope'){check('거절: 만들지 않고 연결은 유지',writes().length===0&&RC.G.status==='on'&&/권한이 허용되지 않아/.test(toastText()),toastText());return}
+  const cal=cals[1],L=()=>evs[cal.id];
+  check('세부 캘린더를 만들고 보이게 함',cal&&cal.summary==='시간표'&&cal.selected===true&&/routine-calendar-page:pg%2F1/.test(cal.description),cal);
+  check('시간 있는 루틴만 매주 반복으로',L().length===2&&L().every(e=>e.recurrence[0]==='RRULE:FREQ=WEEKLY'),L().length);
+  const a=L().find(e=>e.summary==='수학'),b=L().find(e=>e.summary==='시간표'),day=e=>RC.wd(RC.parse(e.start.dateTime.slice(0,10)));
+  check('요일·시간·자정 넘김',day(a)===0&&day(b)===4&&/T09:00:00$/.test(a.start.dateTime)&&/T01:00:00$/.test(b.end.dateTime)&&b.end.dateTime.slice(0,10)>b.start.dateTime.slice(0,10),[a.start,b.end]);
+  check('읽을 캘린더 목록에는 넣지 않음',!RC.G.calendars.some(c=>c.id===cal.id));
+  check('올린 내용과 같다고 표시',/올린 내용과 같아요/.test(text('.gup')),text('.gup'));
+  await up();check('그대로면 일정은 하나도 고치지 않음',!writes().some(c=>/events/.test(c.p))&&cals.length===2,writes().map(c=>c.m+' '+c.p));
+  // 지난 시작 날짜 유지, 손으로 넣은 일정 보존, 이름 바꾸기, 삭제
+  L().find(e=>e.id===a.id).start.dateTime='2026-03-02T09:00:00';L().push({id:'hand',summary:'직접 넣음',status:'confirmed'});
+  page.items[0].end='11:00';page.items=page.items.filter(i=>i.id!=='b');page.name='새 시간표';RC.save();RC.render();
+  check('바뀐 것 표시',/바뀐 것/.test(text('.gup')));
+  await up();const a2=L().find(e=>e.id===a.id);
+  check('바뀐 것만: 수정 1, 삭제 1, 이름',writes().filter(c=>/events/.test(c.p)).map(c=>c.m).join()==='PUT,DELETE'&&cal.summary==='새 시간표',writes().map(c=>c.m+' '+c.p));
+  check('같은 요일이면 시작 날짜를 유지',a2.start.dateTime==='2026-03-02T09:00:00'&&a2.end.dateTime==='2026-03-02T11:00:00',a2);
+  check('손으로 넣은 일정은 그대로',L().some(e=>e.id==='hand'));
+  RC.togglePage(page);await sleep(60);check('끄면 구글에서도 숨김',cal.selected===false);
+  RC.togglePage(page);await sleep(60);check('켜면 다시 보임',cal.selected===true);
+  // 중간에 실패해도 다시 누르면 이어 한다. 캘린더가 둘이 되지 않는다
+  page.items.push({id:'d',day:1,start:'09:00',end:'10:00',label:'d'},{id:'e',day:1,start:'11:00',end:'12:00',label:'e'});RC.save();RC.render();failPost=1;
+  await up();check('실패를 알림',/끝내지 못했어요.*boom/.test(toastText())&&/바뀐 것/.test(text('.gup')),toastText());
+  await up();check('이어서 올림',L().filter(e=>/^[de]$/.test(e.summary)).length===2&&cals.length===2&&/같아요/.test(text('.gup')),L().map(e=>e.summary));
+});
+</script></body></html>

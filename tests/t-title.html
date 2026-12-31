@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>제목 서식·태그 추천</title>
+<link rel="stylesheet" href="../styles.css"></head>
+<body><div class="app" id="app"></div>
+<script src="lib.js"></script>
+<script>
+// [태그] 제목 (가일정) 의 나누기·합치기, 예전 일정으로 배우는 추천, 약속 폼(추천 → 바꾸기 → 빼기 → 가일정), 태그 색(colorId). 태그 이름은 모두 지어낸 것
+const EV='https://www.googleapis.com/auth/calendar.events',calls=[];
+window.GOOGLE_CLIENT_ID='t';
+window.google={accounts:{oauth2:{initTokenClient:cfg=>({requestAccessToken(){setTimeout(()=>cfg.callback({access_token:'t',expires_in:3599,scope:EV}),0)}}),revoke(){}}}};
+const hist=[['[동아리] 정기 모임','10'],['[동아리] 신입 모임','10'],['[동아리] 공연 연습',''],['[과외] 수학 수업','5'],['[과외] 영어 수업','5'],['치과 예약',''],['치과 검진',''],['엄마 생신','']].map(([summary,colorId],i)=>({id:'h'+i,summary,...(colorId?{colorId}:{})}));
+window.fetch=(url,init)=>{const m=(init&&init.method)||'GET',body=init&&init.body?JSON.parse(init.body):null,u=new URL(url);calls.push({m,u,body});
+  const ok=b=>Promise.resolve({ok:true,status:200,json:()=>Promise.resolve(b)});
+  if(m==='GET'&&u.searchParams.get('fields')==='summary')return ok({summary:'me@example.com'});
+  if(m==='GET'&&u.searchParams.get('singleEvents')==='false')return ok({items:hist});
+  if(m==='GET')return ok({items:[{id:'old',summary:'[과외]  수학   보강',colorId:'5',start:{dateTime:RC.today+'T10:00:00+09:00'},end:{dateTime:RC.today+'T11:00:00+09:00'}}]});
+  return ok({id:'n'});};
+run(async()=>{
+  await loadApp();
+  const rt=t=>RC.composeTitle(RC.parseTitle(t));
+  check('나누기',JSON.stringify(RC.parseTitle('[과외] 수학 (가일정)'))==='{"tag":"과외","core":"수학","tent":true}',RC.parseTitle('[과외] 수학 (가일정)'));
+  check('합치면 한 칸씩',rt('[과외]수학(가일정)')==='[과외] 수학 (가일정)'&&rt('  치과 ')==='치과',rt('[과외]수학(가일정)'));
+  check('맨 앞이 아닌 대괄호·빈 대괄호는 태그가 아님',RC.parseTitle('회의 [2차]').tag===''&&RC.parseTitle('[] 회의').core==='[] 회의');
+  const docs=hist.map(x=>({...RC.parseTitle(x.summary),colorId:x.colorId||''})),sg=t=>RC.suggestTag(t,docs);
+  check('추천: 비슷한 제목의 태그',sg('저녁 모임')==='동아리'&&sg('과학 수업')==='과외',[sg('저녁 모임'),sg('과학 수업')]);
+  check('추천: 개인 일정과 비슷하면 태그 없음',sg('치과')==='',sg('치과'));
+  check('추천: 태그 이름이 들어 있으면 그 태그',sg('과외 상담')==='과외',sg('과외 상담'));
+  check('추천: 처음 보는 말·한 글자는 모름',sg('택배 수령')===null&&sg('수')===null);
+  check('태그 색: 절반 넘게 쓴 색, 없으면 빈 값',RC.tagColorId('동아리',docs)==='10'&&RC.tagColorId('없는것',docs)==='');
+
+  await RC.googleConnect();await sleep(100);
+  RC.view.type='day';RC.view.day=RC.today;RC.render();await sleep(80);
+  const md=()=>document.querySelector('.md'),inp=()=>md().querySelector('.tin input'),pre=()=>md().querySelector('.tpre').textContent;
+  const type=t=>{inp().value=t;inp().dispatchEvent(new Event('input',{bubbles:true}))};
+  const chip=t=>[...md().querySelectorAll('.tagrow button')].find(b=>b.textContent===t);
+  const posts=()=>calls.filter(c=>c.m==='POST');
+  btn('+ 약속').click();await sleep(100);
+  type('저녁 모임');check('입력하면 태그가 앞에 채워짐, 입력칸 값은 그대로',pre()==='[동아리]'&&inp().value==='저녁 모임',pre());
+  type('치과');check('글이 바뀌면 추천도 바뀜(개인 → 없음)',pre()==='',pre());
+  type('저녁 모임');chip('과외').click();check('눌러서 바꾸기',pre()==='[과외]');
+  type('저녁 모임 2');check('직접 고른 뒤에는 추천이 덮지 않음',pre()==='[과외]');
+  chip('과외').click();check('다시 누르면 빠짐',pre()==='');
+  chip('동아리').click();chip('가일정').click();check('가일정 켬',!md().querySelector('.tsuf').hidden);
+  btn('추가').click();await sleep(100);
+  check('저장된 제목과 색',posts()[0]&&posts()[0].body.summary==='[동아리] 저녁 모임 2 (가일정)'&&posts()[0].body.colorId==='10',posts()[0]&&posts()[0].body);
+  btn('+ 약속').click();await sleep(60);type('[새것] 회의(가일정)');btn('추가').click();await sleep(100);
+  check('서식째로 써넣은 제목',posts()[1]&&posts()[1].body.summary==='[새것] 회의 (가일정)'&&!('colorId' in posts()[1].body),posts()[1]&&posts()[1].body);
+  btn('+ 약속').click();await sleep(60);type('치과');btn('+ 태그').click();
+  const ni=md().querySelector('.tagrow input');ni.value='[병원]';ni.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+  check('새 태그',pre()==='[병원]',pre());btn('취소').click();await sleep(200);
+  // 기존 일정: 제목을 안 고치면 글자 그대로, 태그를 빼면 그 태그의 색도 뺀다
+  const block=()=>[...document.querySelectorAll('.blk.evb')].find(b=>/보강/.test(b.textContent));
+  check('일정의 색이 캘린더 색보다 먼저',/251, 215, 91|fbd75b/.test(block().getAttribute('style')),block().getAttribute('style'));
+  const patches=()=>calls.filter(c=>c.m==='PATCH');
+  const it=RC.G.events.find(e=>e.gid==='old');
+  RC.openEvent(it);await sleep(60);btn('저장').click();await sleep(100);
+  check('안 고친 제목은 그대로, 색은 안 보냄',patches()[0]&&patches()[0].body.summary==='[과외]  수학   보강'&&!('colorId' in patches()[0].body),patches()[0]&&patches()[0].body);
+  RC.openEvent(it);await sleep(60);chip('태그 없음').click();btn('저장').click();await sleep(100);
+  check('태그를 빼면 제목과 색에서 빠짐',patches()[1]&&patches()[1].body.summary==='수학   보강'&&patches()[1].body.colorId===null,patches()[1]&&patches()[1].body);
+  check('예전 제목은 한 번만 읽음',calls.filter(c=>c.u.searchParams.get('singleEvents')==='false').length===1);
+  check('제목·태그를 저장소에 남기지 않음',!/동아리|과외|치과/.test(JSON.stringify(localStorage)));
+});
+</script></body></html>
