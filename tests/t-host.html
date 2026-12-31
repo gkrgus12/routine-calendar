@@ -8,7 +8,7 @@
 // window.chrome.webview 를 흉내 내 앱 안의 창을 검사: 테마·토큰을 앱에서 받고, GIS 는 부르지 않고, 401 이면 새 토큰으로 한 번 더, 쓰고 나면 saved, Esc 로 숨김
 const sent=[],lis=[];let tok='tok1',login=V!=='nologin',openDate=null;
 const push=m=>lis.forEach(f=>f({data:m}));
-const answer={getTheme:()=>({onDark:true,fontFamily:'Segoe UI',vars:{'--surface':'#101820','--text-primary':'#F0F0F0','--accent':'#FFE080','--radius-block':'13px'}}),getWindow:()=>({customFrame:true}),closeWindow:()=>true,saved:()=>true,login:()=>true,
+const answer={getTheme:()=>({onDark:true,fontFamily:'Segoe UI',material:{noise:40,edgeHighlight:12,shadowStyle:'bottom'},vars:{'--surface':'#101820','--text-primary':'#F0F0F0','--accent':'#FFE080','--radius-block':'13px'}}),getWindow:()=>({customFrame:true}),closeWindow:()=>true,saved:()=>true,login:()=>true,
   getOpenDate:()=>{const d=openDate;openDate=null;return d},getToken:p=>{if(!login)throw new Error('no-login');if(p&&p.rejected)tok='tok2';return {accessToken:tok}}};
 window.chrome=window.chrome||{};
 Object.defineProperty(window.chrome,'webview',{value:{addEventListener:(_,f)=>lis.push(f),postMessage:m=>{sent.push(m);setTimeout(()=>{let r;try{r={id:m.id,ok:true,result:answer[m.name](m.payload)}}catch(e){r={id:m.id,ok:false,error:e.message}}push(r)},0)}}});
@@ -23,6 +23,9 @@ run(async()=>{
   await loadApp();await sleep(200);
   const cs=getComputedStyle(document.documentElement);
   check('아일랜드의 색과 곡률',getComputedStyle(document.body).backgroundColor==='rgb(16, 24, 32)'&&cs.getPropertyValue('--r-lg').trim()==='13px'&&cs.getPropertyValue('--accent-ink').trim()==='#14181d',getComputedStyle(document.body).backgroundColor);
+  const root=document.documentElement,shade=()=>[root.dataset.shadow,cs.getPropertyValue('--noise').trim(),cs.getPropertyValue('--edge').trim()].join();
+  check('질감: 노이즈·윤곽·아래쪽 그림자',shade()==='bottom,0.4,0.12'&&/^url\("?data:image\/png/.test(cs.getPropertyValue('--noise-tile').trim()),shade());
+  push({event:'themeChanged',payload:{...answer.getTheme(),material:{noise:0,edgeHighlight:0,shadowStyle:'full'}}});await sleep(20);check('테마가 바뀌면 질감도 바뀜',shade()==='full,0,0',shade());
   check('제목 표시줄, 화면은 창 안에',!!document.querySelector('.hbar')&&document.documentElement.scrollHeight<=innerHeight,[document.documentElement.scrollHeight,innerHeight]);
   if(V==='nologin'){
     check('연결 안 됨: GIS 도 조회도 없음',RC.G.status==='expired'&&!gis.length&&!calls.length,RC.G.status);
